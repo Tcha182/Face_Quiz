@@ -39,3 +39,6 @@ Thumbs.db
 # IDEs and editor files
 .vscode/
 .idea/
+
+# Office lock/temp files
+~$*
