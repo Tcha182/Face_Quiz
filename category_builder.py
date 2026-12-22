@@ -11,7 +11,9 @@ Steps:
 import io
 import json
 import re
+import time
 import unicodedata
+from urllib.parse import urlsplit
 
 import cv2
 import numpy as np
@@ -25,6 +27,8 @@ WIKIDATA_API_URL = "https://www.wikidata.org/w/api.php"
 COMMONS_API_URL = "https://commons.wikimedia.org/w/api.php"
 HTTP_HEADERS = {"User-Agent": "FaceQuizBot/1.0 (https://facequiz.streamlit.app/; https://github.com/Tcha182/face_quiz)"}
 REQUEST_TIMEOUT = 20  # seconds
+MAX_REQUEST_ATTEMPTS = 4
+MAX_RETRY_WAIT = 10  # seconds
 
 # Portrait format, matching the original dataset: a 500x500 face crop with a
 # circular alpha mask and a grey ring border, on a 520x520 transparent canvas.
@@ -186,6 +190,17 @@ def _validate_person(entry):
     }
 
 
+def _http_get(url, **kwargs):
+    """requests.get, waiting and retrying when Wikimedia asks to slow down."""
+    for attempt in range(MAX_REQUEST_ATTEMPTS):
+        response = requests.get(url, **kwargs)
+        if response.status_code not in (429, 503) or attempt == MAX_REQUEST_ATTEMPTS - 1:
+            return response
+        retry_after = response.headers.get("Retry-After", "")
+        wait = int(retry_after) if retry_after.isdigit() else 2 ** attempt
+        time.sleep(min(wait, MAX_RETRY_WAIT))
+
+
 def fetch_wikipedia_image(name, wikipedia_title=None):
     """Return the raw bytes of the person's portrait, or None.
 
@@ -201,10 +216,10 @@ def fetch_wikipedia_image(name, wikipedia_title=None):
                 image_url = _find_person_image_url(title)
                 if image_url:
                     break
-    if image_url is None or image_url.lower().endswith(".svg"):
+    if image_url is None or urlsplit(image_url).path.lower().endswith(".svg"):
         return None
 
-    response = requests.get(image_url, headers=HTTP_HEADERS, timeout=REQUEST_TIMEOUT)
+    response = _http_get(image_url, headers=HTTP_HEADERS, timeout=REQUEST_TIMEOUT)
     response.raise_for_status()
     return response.content
 
@@ -224,7 +239,7 @@ def _find_person_image_url(title):
 
 def _query_wikidata_person(qid):
     """Return (is_human, image file name or None) for a Wikidata entity."""
-    response = requests.get(WIKIDATA_API_URL, params={
+    response = _http_get(WIKIDATA_API_URL, params={
         "action": "wbgetentities",
         "ids": qid,
         "props": "claims",
@@ -244,7 +259,7 @@ def _query_wikidata_person(qid):
 
 def _query_commons_file_url(filename):
     """Resolve a Wikimedia Commons file name to its direct URL, or None."""
-    response = requests.get(COMMONS_API_URL, params={
+    response = _http_get(COMMONS_API_URL, params={
         "action": "query",
         "titles": f"File:{filename}",
         "prop": "imageinfo",
@@ -270,7 +285,7 @@ def _query_page(title):
         "redirects": 1,
         "format": "json",
     }
-    response = requests.get(WIKI_API_URL, params=params, headers=HTTP_HEADERS, timeout=REQUEST_TIMEOUT)
+    response = _http_get(WIKI_API_URL, params=params, headers=HTTP_HEADERS, timeout=REQUEST_TIMEOUT)
     response.raise_for_status()
     for page in response.json().get("query", {}).get("pages", {}).values():
         props = page.get("pageprops", {})
@@ -289,7 +304,7 @@ def _search_wikipedia_titles(name):
         "srlimit": 5,
         "format": "json",
     }
-    response = requests.get(WIKI_API_URL, params=params, headers=HTTP_HEADERS, timeout=REQUEST_TIMEOUT)
+    response = _http_get(WIKI_API_URL, params=params, headers=HTTP_HEADERS, timeout=REQUEST_TIMEOUT)
     response.raise_for_status()
     return [result["title"] for result in response.json().get("query", {}).get("search", [])]
 
