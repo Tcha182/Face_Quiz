@@ -48,7 +48,8 @@ The app expects the following Streamlit secrets (`.streamlit/secrets.toml`):
 ```toml
 OPENAI_API_KEY = "sk-..."       # used by the "Create a category" feature
 # OPENAI_MODEL = "gpt-4o-mini"  # optional, defaults to gpt-4o-mini
-ADMIN_PASSWORD = "..."          # unlocks the Manage tab (category deletion)
+ADMIN_PASSWORD = "..."          # unlocks the Manage tab (category deletion) and lifts the creation quota
+# MAX_CATEGORIES_PER_DAY = 10   # optional, new categories allowed per day for all visitors together
 
 [GS_CREDENTIALS]
 GS_BUCKET_NAME = "your-bucket"
