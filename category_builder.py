@@ -19,13 +19,13 @@ import cv2
 import numpy as np
 import requests
 import streamlit as st
-from PIL import Image, ImageOps
 from openai import OpenAI
+from PIL import Image, ImageOps
 
 WIKI_API_URL = "https://en.wikipedia.org/w/api.php"
 WIKIDATA_API_URL = "https://www.wikidata.org/w/api.php"
 COMMONS_API_URL = "https://commons.wikimedia.org/w/api.php"
-HTTP_HEADERS = {"User-Agent": "FaceQuizBot/1.0 (https://facequiz.streamlit.app/; https://github.com/Tcha182/face_quiz)"}
+HTTP_HEADERS = {"User-Agent": "FaceQuizBot/1.0 (https://www.corentindetilly.fr/facequiz/; https://github.com/Tcha182/face_quiz)"}
 REQUEST_TIMEOUT = 20  # seconds
 MAX_REQUEST_ATTEMPTS = 4
 MAX_RETRY_WAIT = 10  # seconds
