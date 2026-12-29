@@ -1,19 +1,27 @@
-import streamlit as st
-import pandas as pd
-import numpy as np
-import random
-import time
-import math
+"""Face Quiz: name famous faces against the clock, as a Streamlit app.
+
+This is the original version of the game. The current one is at
+https://www.corentindetilly.fr/facequiz/
+"""
+
 import base64
 import hmac
 import io
 import logging
+import math
+import random
 import threading
-from datetime import date
+import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
+
+import numpy as np
+import pandas as pd
+import streamlit as st
 from google.api_core.exceptions import PreconditionFailed
-import gcs_utils
+
 import category_builder
+import gcs_utils
 
 st.set_page_config(page_title='Face Quiz', page_icon='❓')
 
@@ -46,11 +54,14 @@ INCREMENT = 0.2
 MAX_STREAK = 5
 PENALTY = 3
 
-REFRESH_RATE = 0.05  #In seconds
-SCORE_INCREASE_GIMMICK_DURATION = 10  #In seconds
-LAMBDA = 5
+REFRESH_RATE = 0.05  # In seconds
 
-TOTAL_FRAMES = SCORE_INCREASE_GIMMICK_DURATION / REFRESH_RATE
+# Share of each fame level (1, 2, 3) in the questions, by difficulty
+DIFFICULTY_PATTERNS = {
+    1: [0.6, 0.3, 0.1],
+    2: [0.4, 0.3, 0.3],
+    3: [0.2, 0.3, 0.5],
+}
 
 def format_title(title, size=40, weight='bold', align='left'):
     return f"<div style='font-size: {size}px; font-weight: {weight}; text-align: {align};'>{title}</div>"
@@ -94,10 +105,10 @@ def compute_next_display_score(display_score, score, remaining_frames, total_fra
     # Calculate the normalized time (i.e., fraction of elapsed frames relative to total frames)
     elapsed_frames = total_frames - remaining_frames
     normalized_time = elapsed_frames / total_frames
-    
+
     # Calculate the desired score at this normalized time based on the exponential formula
     desired_score_for_normalized_time = display_score + (score - display_score) * (1 - math.exp(-lambda_ * normalized_time))
-    
+
     # Round rather than truncate, otherwise the display never reaches the score
     return round(desired_score_for_normalized_time)
 
@@ -106,18 +117,14 @@ def update_multiplier(is_correct):
     if is_correct:
         # Increment streak and multiplier
         st.session_state.streak = min(st.session_state.streak + 1, MAX_STREAK)
-        
+
         # Increment correct answers count
         st.session_state.correct_answers += 1
     else:
         # Apply penalty and reset streak
         st.session_state.streak = max(st.session_state.streak - PENALTY, 0)
-    
-    st.session_state.multiplier = 1 + (st.session_state.streak * INCREMENT)
 
-# Function to initialize the app by loading the list of people
-def init():
-    load_table_from_gcs()
+    st.session_state.multiplier = 1 + (st.session_state.streak * INCREMENT)
 
 # Function to load the CSV file containing the list of people
 def load_table_from_gcs():
@@ -207,11 +214,11 @@ def load_images_in_parallel(paths, max_threads=20):
 
 def display_image_base64(image_base64, width_percent=100):
     """Wrap the base64 encoded image in HTML and return the string for markdown.
-    
+
     Args:
     - image_base64 (str): The base64 encoded image string.
     - width_percent (int): The width percentage for the image. Default is 100.
-    
+
     Returns:
     - str: The HTML string to use with markdown.
     """
@@ -231,21 +238,20 @@ def new_game():
     st.session_state.question_start_times = {}  # Reset the start times
 
 def probabilistic_round_selection(possible_questions, asked_df, categories_share, difficulty):
-    difficulty_patterns = {1: [0.6, 0.3, 0.1], 2: [0.4, 0.3, 0.3], 3: [0.2, 0.3, 0.5]}
-    difficulty_distribution = difficulty_patterns[difficulty]
+    difficulty_distribution = DIFFICULTY_PATTERNS[difficulty]
     selected_df = pd.DataFrame(columns=possible_questions.columns)
-    
+
     current_round_questions = []
 
     for _ in range(QUESTIONS_PER_ROUND):
         if not asked_df.empty:
             # If the possible_questions pool lacks a specific combination of category and difficulty level
             unique_combos_in_asked = asked_df[asked_df['Category'].isin(categories_share.keys())].groupby(['Category', 'Fame_Level']).size().reset_index()
-            
+
             for _, row in unique_combos_in_asked.iterrows():
                 if (row['Category'] not in possible_questions['Category'].unique()) or \
                    (row['Fame_Level'] not in possible_questions[possible_questions['Category'] == row['Category']]['Fame_Level'].unique()):
-                    combo_to_revert = asked_df[(asked_df['Category'] == row['Category']) & 
+                    combo_to_revert = asked_df[(asked_df['Category'] == row['Category']) &
                                                (asked_df['Fame_Level'] == row['Fame_Level']) &
                                                (~asked_df['Name'].isin(current_round_questions))]
                     possible_questions = pd.concat([possible_questions, combo_to_revert], ignore_index=True)
@@ -271,27 +277,21 @@ def probabilistic_round_selection(possible_questions, asked_df, categories_share
         # Add chosen question to selected_df and remove it from possible_questions
         selected_df = pd.concat([selected_df, chosen_question.to_frame().T], ignore_index=True)
         current_round_questions.append(chosen_question['Name'])
-        
+
         # Also add it to asked_df
         asked_df = pd.concat([asked_df, chosen_question.to_frame().T], ignore_index=True)
-        
+
         possible_questions = possible_questions.drop(chosen_row).reset_index(drop=True)
-    
+
     return asked_df, selected_df
 
 
 def generate_dummy_answers(selected_df, people_list, difficulty):
-    # Define the difficulty patterns
-    difficulty_patterns = {
-        1: [0.6, 0.3, 0.1],
-        2: [0.4, 0.3, 0.3],
-        3: [0.2, 0.3, 0.5]
-    }
-    difficulty_distribution = difficulty_patterns[difficulty]
-    
+    difficulty_distribution = DIFFICULTY_PATTERNS[difficulty]
+
     # Dictionary to store dummy answers for each question
     dummy_answers = {}
-    
+
     # Someone listed in several categories must not appear twice in the options
     all_people = people_list
 
@@ -343,7 +343,7 @@ def start_quiz():
     st.session_state.multiplier = 1
 
     checkbox_dict = {category: st.session_state[f"cat_{category}"] for category in st.session_state.people_list['Category'].unique().tolist()}
-        
+
     # Retrieve the selected difficulty from the session state
     selected_difficulty = difficulty_map[st.session_state.selected_difficulty]
     selected_categories = [key for key, value in checkbox_dict.items() if value]
@@ -351,8 +351,8 @@ def start_quiz():
     # Streamlit forgets the widgets' values while the form is hidden, so keep a copy
     st.session_state.saved_categories = checkbox_dict
     st.session_state.saved_difficulty = st.session_state.selected_difficulty
-    
-    # Bug prevention right here!
+
+    # At least one category is needed to start
     if len(selected_categories) == 0:
         with st.spinner("What did you expect?"):
             time.sleep(2)
@@ -363,17 +363,16 @@ def start_quiz():
 
     # Filter all questions to only the selected categories
     st.session_state.all_questions = st.session_state.people_list[st.session_state.people_list['Category'].isin(selected_categories)]
-    
+
     # Create possible_questions by removing previously asked questions from all_questions
     st.session_state.possible_questions = st.session_state.all_questions[~st.session_state.all_questions['Name'].isin(st.session_state.asked_df['Name'])]
 
     # Compute categories_share based on the all_questions (already filtered for selected categories)
     category_counts = st.session_state.all_questions['Category'].value_counts()
     total_counts = category_counts.sum()
-    categories_share = category_counts / total_counts
-    categories_share = categories_share.to_dict()
+    categories_share = (category_counts / total_counts).to_dict()
 
-    # Run the corrected probabilistic_round_selection function
+    # Pick this round's questions
     st.session_state.asked_df, st.session_state.selected_df = probabilistic_round_selection(st.session_state.possible_questions.copy(),
                                                                                               st.session_state.asked_df,
                                                                                               categories_share,
@@ -427,17 +426,17 @@ def display_form():
             # Display checkboxes for category selection, restoring the previous game's choices
             saved_categories = st.session_state.get("saved_categories", {})
             # Prefix widget keys so user-created category names can't collide with app session keys
-            checkbox_dict = {category: st.checkbox(category, key=f"cat_{category}", value=saved_categories.get(category, True)) for category in unique_categories}
+            for category in unique_categories:
+                st.checkbox(category, key=f"cat_{category}", value=saved_categories.get(category, True))
 
             # Display dropdown for difficulty selection with display values
             difficulty_levels = list(difficulty_map.keys())
             saved_difficulty = st.session_state.get("saved_difficulty", "medium")
-            selected_difficulty = st.selectbox('Select Difficulty Level:', difficulty_levels, key="selected_difficulty",
-                                               index=difficulty_levels.index(saved_difficulty))
+            st.selectbox('Select Difficulty Level:', difficulty_levels, key="selected_difficulty",
+                         index=difficulty_levels.index(saved_difficulty))
 
             # Start Quiz button
-            submit_button = st.form_submit_button(label='Start Quiz',
-                                      on_click=start_quiz)
+            st.form_submit_button(label='Start Quiz', on_click=start_quiz)
 
     with create_tab:
         display_create_category()
@@ -694,7 +693,7 @@ def submit_answer(answer, question_index):
 
     time_bonus = round(calculate_exponential_time_bonus(elapsed_time)) if is_correct else 0
     total_score = round(st.session_state.multiplier * (base_score + time_bonus)) if is_correct else 0
-    
+
     # Store the score breakdown along with the elapsed time
     st.session_state.score_breakdown[st.session_state.counter] = {
         "base_score": round(base_score),
@@ -732,11 +731,11 @@ def display_question():
     score_placeholder.markdown(format_title(st.session_state.display_score,align='right'), unsafe_allow_html=True)
 
     progress_bar = st.empty()
-    progress_bar.progress(1.0) 
-  
+    progress_bar.progress(1.0)
+
     # Get the current question
     question = st.session_state.selected_df.iloc[st.session_state.counter]
-    
+
     # Display the question
     col1.markdown(format_title(f"{st.session_state.counter+1}/{st.session_state.num_questions}"),unsafe_allow_html=True)
 
@@ -746,10 +745,6 @@ def display_question():
 
     # Retrieve the pre-shuffled answers for this question
     options = st.session_state.question_options[st.session_state.counter]
-
-    # Initialize question_start_times dictionary in the session state if not present
-    if "question_start_times" not in st.session_state:
-        st.session_state.question_start_times = {}
 
     # Check if a start time for the current question exists
     if st.session_state.counter not in st.session_state.question_start_times:
@@ -781,7 +776,7 @@ def display_question():
 
         # Calculate the next display score using the exponential function
         st.session_state.display_score = compute_next_display_score(st.session_state.display_score, st.session_state.score, remaining_frames, total_frames, lambda_=5)
-        
+
         # Display the score
         score_placeholder.markdown(format_title(st.session_state.display_score,align='right'), unsafe_allow_html=True)
 
@@ -791,11 +786,11 @@ def display_question():
             # Store the lack of answer
             submit_answer("No Answer", st.session_state.counter)
             st.rerun()
-        
+
         # Check if an answer is selected
         elif st.session_state.counter in st.session_state.answers:
             st.rerun()
-        
+
         # Sleep before updating again
         time.sleep(REFRESH_RATE)
 
@@ -815,10 +810,10 @@ def display_results():
         st.write(f"You answered {st.session_state.correct_answers} out of {num_questions} questions correctly ({int(st.session_state.correct_answers/num_questions*100)}%).")
 
     # Display the total score
-    col1, colx, col2, col3 = st.columns([3, 3, 5, 3])
+    col1, _, col2, col3 = st.columns([3, 3, 5, 3])
 
     col1.markdown("\n")
-    new_game_button = col1.button('New game', on_click=new_game, width='stretch')
+    col1.button('New game', on_click=new_game, width='stretch')
 
     col2.markdown(format_title("Your score:", align='right'), unsafe_allow_html=True)
 
@@ -845,8 +840,8 @@ def display_results():
 
         if breakdown['total_score'] != 0:
             col2.subheader(f":white_check_mark: {name}",anchor=False)
-            helper = f"""(Question: **{breakdown['base_score']}** 
-        + Speed bonus: **{breakdown['time_bonus']}**) 
+            helper = f"""(Question: **{breakdown['base_score']}**
+        + Speed bonus: **{breakdown['time_bonus']}**)
         x Streak multiplier: **{breakdown['multiplier']}**"""
             col3.subheader(f"**{breakdown['total_score']}**",anchor=False, help=helper)
             col3.write(f"{breakdown['elapsed_time']} seconds")
@@ -858,17 +853,13 @@ def display_results():
 
         col2.write(f"{text}")
 
-# Function to handle reset button click
-def reset():
-    st.session_state.clear()
-
 # Main function
 def main():
 
     # Initialize session state variables
     if "people_list" not in st.session_state:
         try:
-            init()
+            load_table_from_gcs()
         except Exception as e:
             st.error(f"Could not load the people list from storage: {e}")
             st.stop()
@@ -882,9 +873,6 @@ def main():
     if "score_breakdown" not in st.session_state:
         st.session_state.score_breakdown = {}
 
-    if "answer" not in st.session_state:
-        st.session_state.answer = ""
-    
     # Initialize question_start_times dictionary in the session state if not present
     if "question_start_times" not in st.session_state:
         st.session_state.question_start_times = {}
